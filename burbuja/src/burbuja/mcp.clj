@@ -33,6 +33,11 @@
    {:name "list_trending"
     :description "List today's trending threads on burbuja.info. Returns thread titles and URLs."
     :inputSchema {:type "object" :properties {}}}
+   {:name "list_hoy"
+    :description "Read burbuja.info's daily digest (/hoy/, \"Los debates de hoy\"): threads grouped by section (searched today in Spain, opened today, still being discussed), each with an editorial headline, a one-paragraph summary of the conversation, subforum and reply count, and the Google trend it matches when any."
+    :inputSchema {:type "object"
+                  :properties {:date {:type "string"
+                                      :description "Day to read as YYYY-MM-DD (optional, default today)"}}}}
    {:name "list_forum_threads"
     :description "List threads from a specific burbuja.info forum/subforum, including author, replies, views, latest activity, and pagination."
     :inputSchema {:type "object"
@@ -185,6 +190,9 @@
 
                    "list_trending"
                    (forum/list-trending)
+
+                   "list_hoy"
+                   (forum/list-hoy :date (:date arguments))
 
                    "list_forum_threads"
                    (let [page (when-let [p (:page arguments)]

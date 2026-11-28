@@ -314,3 +314,32 @@
     (is (= 2000000 (:latest-ms item)))
     (is (= "7" (:replies item)))
     (is (= "https://www.burbuja.info/inmobiliaria/whats-new/posts/9/page-2" next))))
+
+(deftest parse-hoy-page-groups-cards-under-their-section
+  (let [html (str "<p class=\"bbhoy-intro\"> La actualidad de hoy. </p>"
+                  "<h2 class=\"bbhoy-sec bbhoy-sec--tend\" id=\"se-busca\">Lo que se busca</h2>"
+                  "<a class=\"bbhoy-hero bbhoy-hero--tend\" href=\"https://www.burbuja.info/inmobiliaria/temas/a.1/\">"
+                  "<span class=\"bbhoy-hero-txt\"><span class=\"bbhoy-busca\">Se busca: x</span>"
+                  "<strong>Titular A</strong><span class=\"bbhoy-entr\">Resumen A</span>"
+                  "<span class=\"bbhoy-dato\">Economía · 40 respuestas</span></span></a>"
+                  "<h2 class=\"bbhoy-sec\" id=\"abiertos\">Abiertos hoy</h2>"
+                  "<ul class=\"bbhoy-grid\"><li><a class=\"bbhoy-card\" href=\"/inmobiliaria/temas/b.2/\">"
+                  "<span class=\"bbhoy-card-txt\"><strong>Titular B</strong>"
+                  "<span class=\"bbhoy-dato\">Historia · 3 respuestas</span></span></a></li></ul>"
+                  "<nav class=\"bbhoy-nav\"><a href=\"https://www.burbuja.info/inmobiliaria/hoy/2026-11-27/\" rel=\"prev\">ayer</a></nav>")
+        {:keys [intro prev sections]} (#'burbuja.forum/parse-hoy-page html)]
+    (is (= "La actualidad de hoy." intro))
+    (is (= "https://www.burbuja.info/inmobiliaria/hoy/2026-11-27/" prev))
+    (is (= ["Lo que se busca" "Abiertos hoy"] (map :title sections)))
+    (is (= {:title "Titular A" :url "https://www.burbuja.info/inmobiliaria/temas/a.1/"
+            :trend "Se busca: x" :summary "Resumen A" :meta "Economía · 40 respuestas"}
+           (first (:threads (first sections)))))
+    (is (= {:title "Titular B" :url "https://www.burbuja.info/inmobiliaria/temas/b.2/"
+            :trend nil :summary nil :meta "Historia · 3 respuestas"}
+           (first (:threads (second sections)))))))
+
+(deftest hoy-url-validates-the-date
+  (is (= "https://www.burbuja.info/inmobiliaria/hoy/" (#'burbuja.forum/hoy-url nil)))
+  (is (= "https://www.burbuja.info/inmobiliaria/hoy/2026-11-27/"
+         (#'burbuja.forum/hoy-url "2026-11-27")))
+  (is (thrown? clojure.lang.ExceptionInfo (#'burbuja.forum/hoy-url "ayer"))))

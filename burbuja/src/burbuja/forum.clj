@@ -463,6 +463,72 @@
                               (str (inc i) ". " title "\n   " url))
                             threads))))))
 
+(defn- hoy-url [date]
+  (let [date (some-> date str/trim not-empty)]
+    (cond
+      (nil? date) "https://www.burbuja.info/inmobiliaria/hoy/"
+      (re-matches #"\d{4}-\d{2}-\d{2}" date)
+      (str "https://www.burbuja.info/inmobiliaria/hoy/" date "/")
+      :else (throw (ex-info (str "date must be YYYY-MM-DD, got: " date)
+                            {:date date})))))
+
+(defn- child-text [^Element el selector]
+  (some-> (.selectFirst el ^String selector) .text str/trim not-empty))
+
+(defn- parse-hoy-page
+  "Parse the /hoy/ daily digest into {:intro, :sections [{:title :threads}], :prev}.
+  Cards keep document order, so each lands under the section heading before it."
+  [^String html]
+  (let [doc (Jsoup/parse html)
+        step (fn [sections ^Element el]
+               (if (.hasClass el "bbhoy-sec")
+                 (conj sections {:title (str/trim (.text el)) :threads []})
+                 (let [card {:title (child-text el "strong")
+                             :url (absolute-url (.attr el "href"))
+                             :trend (child-text el ".bbhoy-busca")
+                             :summary (child-text el ".bbhoy-entr")
+                             :meta (child-text el ".bbhoy-dato")}
+                       sections (if (seq sections)
+                                  sections
+                                  [{:title nil :threads []}])]
+                   (update-in sections [(dec (count sections)) :threads]
+                              conj card))))]
+    {:intro (child-text doc ".bbhoy-intro")
+     :prev (some-> (.selectFirst doc ".bbhoy-nav a[rel=prev]") (.attr "href") not-empty)
+     :sections (reduce step []
+                       (.select doc "h2.bbhoy-sec, a.bbhoy-hero, a.bbhoy-card"))}))
+
+(defn- format-hoy [{:keys [intro sections prev]}]
+  (str "# Los debates de hoy\n\n"
+       (when intro (str intro "\n\n"))
+       (str/join
+        "\n\n"
+        (for [{:keys [title threads]} sections]
+          (str "## " (or title "(sin sección)") " (" (count threads) ")\n\n"
+               (str/join
+                "\n"
+                (map-indexed
+                 (fn [i {:keys [title url trend summary meta]}]
+                   (str (inc i) ". " title
+                        (when meta (str " [" meta "]"))
+                        "\n   " url
+                        (when trend (str "\n   " trend))
+                        (when summary (str "\n   " summary))))
+                 threads)))))
+       (when prev (str "\n\nDía anterior: " prev))))
+
+(defn list-hoy
+  "Today's (or a given date's) digest of debated threads with summaries."
+  [& {:keys [date]}]
+  (let [url (hoy-url date)
+        resp (get-page url)]
+    (when-not (= 200 (:status resp))
+      (throw (ex-info (str "HTTP " (:status resp) " fetching " url) {})))
+    (let [parsed (parse-hoy-page (:body resp))]
+      (when (empty? (:sections parsed))
+        (throw (ex-info (str "No digest found at " url) {})))
+      (format-hoy parsed))))
+
 (defn- canonical-thread-url [href]
   (when (seq href)
     (-> href
