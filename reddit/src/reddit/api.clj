@@ -5,7 +5,9 @@
             [reddit.oauth :as oauth]))
 
 (def ^:private ua
-  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36")
+  ;; See reddit.web/ua
+  (or (not-empty (System/getenv "REDDIT_USER_AGENT"))
+      "linux:social-mcp:0.1.0 (by /u/one_user)"))
 
 (defn- fetch-json [url]
   (if (oauth/enabled?)

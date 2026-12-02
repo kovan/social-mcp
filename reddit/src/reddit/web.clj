@@ -8,7 +8,10 @@
   (:import [java.net URLEncoder]))
 
 (def ^:private ua
-  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36")
+  ;; Reddit blocks curl requests that claim to be a browser; a
+  ;; <platform>:<app>:<version> UA is what it asks scripts to send.
+  (or (not-empty (System/getenv "REDDIT_USER_AGENT"))
+      "linux:social-mcp:0.1.0 (by /u/one_user)"))
 
 (def ^:private cookie-jar (atom nil))
 (def ^:private modhash (atom nil))
@@ -248,3 +251,28 @@
       (let [post-url (get-in resp [:data :json :data :url])]
         (str "Post submitted successfully."
              (when post-url (str " URL: " post-url)))))))
+
+(defn subscribe
+  "Subscribe to (or unsubscribe from) one or more subreddits.
+   names: comma-separated subreddit names without r/."
+  [names unsubscribe?]
+  (let [names (->> (str/split (str names) #"[,\s]+") (remove str/blank?) (str/join ","))]
+    (when (str/blank? names) (throw (ex-info "No subreddit names given" {})))
+    (api-post "subscribe" {:action (if unsubscribe? "unsub" "sub") :sr_name names})
+    (str (if unsubscribe? "Unsubscribed from: " "Subscribed to: ") names)))
+
+(defn subreddit-info
+  "Basic facts about a subreddit: subscribers, age, last post, whether you're subscribed."
+  [subreddit]
+  (let [about (api-get (str "https://www.reddit.com/r/" subreddit "/about.json"))
+        a (or (:data about) about)
+        newest (api-get (str "https://www.reddit.com/r/" subreddit "/new.json?limit=1"))
+        post (-> (or (:data newest) newest) :children first :data)]
+    (str "r/" (:display_name a) "\n"
+         "Title: " (:title a) "\n"
+         "Subscribers: " (:subscribers a) "\n"
+         "Type: " (:subreddit_type a) (when (:over18 a) " (NSFW)") "\n"
+         "Created: " (relative-time (:created_utc a)) "\n"
+         "Newest post: " (if post (relative-time (:created_utc post)) "none") "\n"
+         "You are subscribed: " (boolean (:user_is_subscriber a)) "\n"
+         "Description: " (:public_description a))))

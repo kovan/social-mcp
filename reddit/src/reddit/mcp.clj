@@ -98,7 +98,21 @@
     :description "List your own recent Reddit comments. Useful to check if you've already replied to a thread before replying again."
     :inputSchema {:type "object"
                   :properties {:n {:type "number"
-                                   :description "Number of comments to return (default 25, max 100)"}}}}])
+                                   :description "Number of comments to return (default 25, max 100)"}}}}
+   {:name "subscribe"
+    :description "Subscribe to (or unsubscribe from) subreddits."
+    :inputSchema {:type "object"
+                  :properties {:subreddits {:type "string"
+                                            :description "Comma-separated subreddit names without r/"}
+                               :unsubscribe {:type "boolean"
+                                             :description "true to unsubscribe instead"}}
+                  :required ["subreddits"]}}
+   {:name "subreddit_info"
+    :description "Subscribers, creation date, newest post age and subscription status of a subreddit."
+    :inputSchema {:type "object"
+                  :properties {:subreddit {:type "string"
+                                           :description "Subreddit name without r/"}}
+                  :required ["subreddit"]}}])
 
 (defn- respond [id result]
   {:jsonrpc "2.0" :id id :result result})
@@ -191,6 +205,12 @@
 
             "my_comments"
             (web/my-comments (clamp-n arguments))
+
+            "subscribe"
+            (web/subscribe (:subreddits arguments) (:unsubscribe arguments))
+
+            "subreddit_info"
+            (web/subreddit-info (:subreddit arguments))
 
             (throw (ex-info (str "Unknown tool: " name) {})))]
       (respond id (tool-result result)))
