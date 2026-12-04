@@ -116,8 +116,9 @@
               (fmt/format-search-results data (str "Search: " (:query arguments))))
 
             "timeline"
-            (let [data (api/home-timeline (clamp-n arguments 20))]
-              (fmt/format-timeline data))
+            (let [n (clamp-n arguments 20)
+                  data (api/home-timeline n)]
+              (fmt/format-timeline data n))
 
             "read_thread"
             (let [data (api/tweet-detail (:tweet_id arguments))]
@@ -142,12 +143,15 @@
               (str "Tweet posted successfully via web UI.\n" url))
 
             "notifications"
-            (let [mentions-result (try
-                                   (let [data (api/notifications (clamp-n arguments 20))]
-                                     (fmt/format-notifications data))
-                                   (catch Exception _ nil))]
-              (if (or (nil? mentions-result)
-                      (str/includes? (or mentions-result "") "No notifications found"))
+            (let [fetch (fn [tab]
+                          (let [r (try
+                                    (fmt/format-notifications
+                                      (api/notifications (clamp-n arguments 20) :tab tab))
+                                    (catch Exception _ nil))]
+                            (when-not (or (nil? r) (str/includes? r "No notifications found"))
+                              r)))
+                  mentions-result (or (fetch :mentions) (fetch :all))]
+              (if (nil? mentions-result)
                 ;; Fallback: search for replies to our account
                 (let [search-data (api/search-tweets "to:shankara_pillai OR @shankara_pillai"
                                     (clamp-n arguments 20) :sort "Latest")]

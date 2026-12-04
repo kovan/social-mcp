@@ -19,10 +19,13 @@
 
 (defn- extract-user-info [tweet]
   "Try multiple paths to find user info in the nested structure."
-  (or (get-in tweet [:core :user_results :result :legacy])
-      (get-in tweet [:core :user_result :result :legacy])
-      (get-in tweet [:user_results :result :legacy])
-      {}))
+  ;; X moved screen_name/name from :legacy to :core on user objects (2026);
+  ;; merge both so either layout works.
+  (let [u (or (get-in tweet [:core :user_results :result])
+              (get-in tweet [:core :user_result :result])
+              (get-in tweet [:user_results :result])
+              {})]
+    (merge (:legacy u) (:core u))))
 
 (defn- format-single-tweet [result]
   (let [tweet (unwrap-tweet result)
@@ -71,11 +74,13 @@
 
 (defn format-timeline
   "Format home timeline response."
-  [data]
+  [data & [n]]
   (let [instructions (get-in data [:data :home :home_timeline_urt :instructions])
-        entries (->> instructions
-                     (mapcat :entries)
-                     (filter #(str/starts-with? (or (:entryId %) "") "tweet-")))]
+        entries (cond->> (->> instructions
+                              (mapcat :entries)
+                              (filter #(str/starts-with? (or (:entryId %) "") "tweet-")))
+                  ;; X ignores "count" and returns ~30 tweets; honor n here
+                  n (take n))]
     (if (seq entries)
       (str "# Home Timeline (" (count entries) " tweets)\n\n"
            (str/join "\n\n---\n\n"
@@ -171,7 +176,8 @@
   (let [result (get-in data [:data :create_tweet :tweet_results :result])
         tweet-id (get-in result [:rest_id])
         legacy (:legacy result)
-        screen-name (get-in result [:core :user_results :result :legacy :screen_name])]
+        screen-name (or (get-in result [:core :user_results :result :core :screen_name])
+                        (get-in result [:core :user_results :result :legacy :screen_name]))]
     (if tweet-id
       (str "Tweet posted successfully.\nhttps://x.com/" (or screen-name "i") "/status/" tweet-id)
       "Tweet posted (could not extract URL from response).")))
