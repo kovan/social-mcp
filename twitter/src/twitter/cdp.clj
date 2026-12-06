@@ -88,7 +88,7 @@
                (.buildAsync (URI/create (:webSocketDebuggerUrl target)) listener)
                (.get 10 TimeUnit/SECONDS))]
     (.request ws 1)
-    {:ws ws :responses responses :events events :ids ids}))
+    {:ws ws :responses responses :events events :ids ids :target-id (:id target)}))
 
 (defn call!
   ([conn method] (call! conn method {}))
@@ -103,9 +103,21 @@
          (throw (ex-info (str "CDP error calling " method ": " (:message err)) err)))
        (:result resp)))))
 
-(defn close! [{:keys [ws]}]
+(defn close!
+  "Close the DevTools socket and the tab itself. Closing only the socket
+   leaves the tab open in the browser window."
+  [{:keys [ws target-id]}]
   (try (.sendClose ^WebSocket ws WebSocket/NORMAL_CLOSURE "done")
-       (catch Exception _)))
+       (catch Exception _))
+  (when target-id
+    (try
+      (.send client
+             (-> (HttpRequest/newBuilder
+                  (URI/create (str "http://127.0.0.1:" port "/json/close/" target-id)))
+                 (.timeout (java.time.Duration/ofSeconds 5))
+                 .GET .build)
+             (HttpResponse$BodyHandlers/ofString))
+      (catch Exception _))))
 
 (defn init-page! [conn]
   (call! conn "Page.enable")
