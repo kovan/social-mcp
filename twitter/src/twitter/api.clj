@@ -92,7 +92,7 @@
   "Unauthenticated curl. Returns {:status :body}."
   [url]
   (let [body-file (java.io.File/createTempFile "tw-raw" ".html")
-        args ["curl" "-sSL"
+        args ["curl" "-sSL" "--max-time" "30"
               "-H" (str "User-Agent: " ua)
               "-o" (.getAbsolutePath body-file)
               "-w" "%{http_code}"
@@ -110,7 +110,7 @@
   [url & {:keys [method json-body form-body]}]
   (init-cookies!)
   (let [body-file (java.io.File/createTempFile "tw-api" ".json")
-        args (cond-> ["curl" "-sS"
+        args (cond-> ["curl" "-sS" "--max-time" "30"
                       "-b" @cookie-jar "-c" @cookie-jar
                       "-H" (str "Authorization: Bearer " bearer-token)
                       "-H" (str "x-csrf-token: " (or @csrf-token ""))
@@ -166,7 +166,13 @@
 (def ^:private probe-ops
   ["CreateTweet" "TweetDetail" "SearchTimeline" "HomeTimeline" "UserByScreenName"])
 
-(defn- load-cache! []
+(defn- load-cache!
+  "Read the query ID cache. With allow-stale? the TTL is ignored: since X's
+   2026-12 frontend rewrite (abs.twimg.com/x-web/) the bundles no longer carry
+   the legacy queryId table, so rediscovery finds nothing while the cached IDs
+   keep working. A stale cache beats an empty one."
+  ([] (load-cache! false))
+  ([allow-stale?]
   (try
     (when (.exists cache-file)
       (let [m (json/read-str (slurp cache-file))
@@ -174,13 +180,14 @@
             qids (get m "query-ids")
             meta (get m "op-metadata")]
         (when (and (number? saved-at)
-                   (< (- (now-ms) saved-at) cache-ttl-ms)
+                   (or allow-stale?
+                       (< (- (now-ms) saved-at) cache-ttl-ms))
                    (seq qids))
           {:query-ids qids
            :op-metadata (into {} (for [[op v] meta]
                                    [op {:features (vec (get v "features"))
                                         :toggles (vec (get v "toggles"))}]))})))
-    (catch Exception _ nil)))
+    (catch Exception _ nil))))
 
 (defn- save-cache! []
   (try
@@ -240,7 +247,7 @@
    the query IDs and the feature/toggle metadata."
   []
   (when (empty? @query-ids)
-    (if-let [c (load-cache!)]
+    (if-let [c (or (load-cache!) (load-cache! true))]
       (do
         (reset! query-ids (:query-ids c))
         (reset! op-metadata (:op-metadata c))
@@ -260,15 +267,30 @@
             (println (str "  " op " -> " (get @query-ids op "MISSING")))))
         (when (seq @query-ids) (save-cache!))))))
 
+(defn- scan-fresh!
+  "Rescan bundles, ignoring the cache entirely."
+  []
+  (let [urls (prioritise-bundles (discover-bundle-urls))]
+    (doseq [js (doall (pmap (fn [u] (try (:body (curl-raw u))
+                                         (catch Exception _ nil)))
+                            (take 200 urls)))]
+      (when (seq js) (scan-bundle! js)))))
+
 (defn refresh-bundles!
   "Force a re-scan. Call this when X rotates its query IDs and calls start
    failing with 404."
   []
-  (reset! query-ids {})
-  (reset! op-metadata {})
-  (try (.delete cache-file) (catch Exception _ nil))
-  (ensure-bundles!)
-  {:query-ids (count @query-ids) :with-metadata (count @op-metadata)})
+  (let [old-ids @query-ids old-meta @op-metadata]
+    (reset! query-ids {})
+    (reset! op-metadata {})
+    (scan-fresh!)
+    (if (seq @query-ids)
+      (save-cache!)
+      ;; Rescan found nothing: keep what we had rather than going dark.
+      (let [c (load-cache! true)]
+        (reset! query-ids (or (not-empty old-ids) (:query-ids c) {}))
+        (reset! op-metadata (or (not-empty old-meta) (:op-metadata c) {}))))
+    {:query-ids (count @query-ids) :with-metadata (count @op-metadata)}))
 
 (defn- get-query-id [operation-name]
   (ensure-bundles!)
