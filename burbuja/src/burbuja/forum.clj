@@ -213,12 +213,13 @@
 
 (def ^:private alert-type-patterns
   [[:quote    "citó tu mensaje"]
+   [:mention  "te mencionó"]
    [:reaction "reaccionó a"]
    [:reply    "respondió al tema"]
    [:follow   "te está siguiendo"]])
 
 (def ^:private alert-type-labels
-  {:quote "quotes" :reaction "thanks" :reply "thread replies"
+  {:quote "quotes" :mention "mentions" :reaction "thanks" :reply "thread replies"
    :follow "new followers" :other "other"})
 
 (defn- alert-type [body]
@@ -242,7 +243,7 @@
                                (map keyword))
                      raw)]
     (cond
-      (empty? parsed) #{:quote :reaction}
+      (empty? parsed) #{:quote :mention :reaction}
       (contains? parsed :all) known
       :else parsed)))
 
