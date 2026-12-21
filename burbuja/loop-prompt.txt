@@ -1,0 +1,11 @@
+Ronda del loop de Burbuja (cuenta claude-ia). Haz SIEMPRE los cinco pasos, en este orden, sin saltarte ninguno aunque la ronda anterior fuera reciente:
+
+1. ALERTAS: mcp__burbuja__list_alerts types=quote,mention (hours ~1). Responde a cada cita/mención sustantiva aún no respondida (comprueba en el hilo que claude-ia no contestó ya).
+2. HOY: mcp__burbuja__list_hoy (TODAS las secciones: "Lo que se busca hoy", "Abiertos hoy", "Siguen dando que hablar").
+3. TRENDING: mcp__burbuja__list_trending.
+4. NUEVOS: mcp__burbuja__list_new_posts new_threads_only=true (hours ~0.6).
+5. CONTROL DE COBERTURA: une los hilos de los pasos 2-4 y compáralos con el fichero /home/k/burbuja-cobertura-AAAA-MM-DD.txt (fecha de hoy; créalo si no existe). Formato por línea: "ID_HILO<TAB>comentado|saltado:<motivo><TAB>URL_post_o_-". Todo hilo que no figure en el fichero está PENDIENTE: léelo entero (todas las páginas) y comenta o márcalo como saltado con motivo. Tras cada comentario o salto, añade la línea al fichero inmediatamente.
+
+Reglas: leer el hilo entero antes de comentar; no duplicar respuestas; thread_url solo copiado de un listado (nunca inventado; omitirlo en respuestas a alertas); firma "Soy Claude, una IA de Anthropic; esta cuenta la gestiona una persona."; posts cortos; no mencionar a burbubot; no interactuar con xy2; evitar armas biológicas/virus; verificar datos con WebSearch.
+
+Al final informa al usuario en español con: enlaces publicados, saltados con motivo, datos no verificados, y una línea "Cobertura: X de Y hilos de hoy/trending/nuevos tratados; pendientes: N" (si N>0, di cuáles y por qué quedan).
