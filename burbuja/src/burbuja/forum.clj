@@ -7,8 +7,12 @@
            [org.jsoup.nodes Element]
            [java.net URLEncoder]))
 
+;; Cloudflare's cf_clearance cookie only works with the User-Agent of the browser
+;; that earned it. The cookies come from Epiphany (scripts/epiphany-cookies.sh),
+;; so send its User-Agent; BURBUJA_USER_AGENT overrides it for another browser.
 (def ^:private ua
-  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36")
+  (or (System/getenv "BURBUJA_USER_AGENT")
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15"))
 
 ;; Cookie jar file shared across requests
 (def ^:private cookie-jar (atom nil))
@@ -667,7 +671,7 @@
         ;; resolve to the thread page via the canonical link.
         doc (if (and (empty? (.select doc0 "article.message--post"))
                      (some-> (.selectFirst doc0 "link[rel=canonical]") (.attr "href")
-                             (re-find #"/temas/")))
+                             (->> (re-find #"/temas/"))))
               (let [canonical (-> (.selectFirst doc0 "link[rel=canonical]") (.attr "href")
                                   (str/replace #"#.*$" ""))
                     r (get-page canonical)
