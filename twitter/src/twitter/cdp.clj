@@ -39,8 +39,15 @@
       :else
       (throw (ex-info "Chrome DevTools endpoint did not start" {:port port})))))
 
+(defn- endpoint-up? []
+  (try (http-json (str "http://127.0.0.1:" port "/json/version")) true
+       (catch Exception _ false)))
+
 (defn ensure-chrome! []
-  (when-not (and @chrome-proc (.isAlive @chrome-proc))
+  ;; Launching chrome again on a profile that is already running does not start
+  ;; a new browser: it opens one more window in the existing one. Reuse it.
+  (when-not (or (and @chrome-proc (.isAlive @chrome-proc))
+                (endpoint-up?))
     (let [dir (doto (java.io.File. "/home/k/.cache/social-mcp/twitter-chrome") .mkdirs)
           proc (.start (ProcessBuilder.
                         [chrome
@@ -103,6 +110,25 @@
          (throw (ex-info (str "CDP error calling " method ": " (:message err)) err)))
        (:result resp)))))
 
+(defn quit-browser!
+  "Close the whole automation browser so no window is left behind. It is
+   relaunched on demand by ensure-chrome!."
+  []
+  (try
+    (let [{:keys [webSocketDebuggerUrl]} (http-json (str "http://127.0.0.1:" port "/json/version"))
+          ws (-> client (.newWebSocketBuilder)
+                 (.buildAsync (URI/create webSocketDebuggerUrl)
+                              (reify WebSocket$Listener))
+                 (.get 5 TimeUnit/SECONDS))]
+      (.get (.sendText ^WebSocket ws (json/write-str {:id 1 :method "Browser.close"}) true)
+            5 TimeUnit/SECONDS)
+      (Thread/sleep 500))
+    (catch Exception _))
+  (when-let [p @chrome-proc]
+    (.waitFor ^Process p 5 TimeUnit/SECONDS)
+    (when (.isAlive ^Process p) (.destroy ^Process p)))
+  (reset! chrome-proc nil))
+
 (defn close!
   "Close the DevTools socket and the tab itself. Closing only the socket
    leaves the tab open in the browser window."
@@ -117,7 +143,8 @@
                  (.timeout (java.time.Duration/ofSeconds 5))
                  .GET .build)
              (HttpResponse$BodyHandlers/ofString))
-      (catch Exception _))))
+      (catch Exception _)))
+  (quit-browser!))
 
 (defn init-page! [conn]
   (call! conn "Page.enable")

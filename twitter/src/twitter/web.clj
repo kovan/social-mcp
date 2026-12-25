@@ -4,7 +4,7 @@
             [twitter.cdp :as cdp]))
 
 (def ^:private base-url "https://x.com")
-(def ^:private own-screen-name "shankara_pillai")
+(def ^:private own-screen-name "Claude_Opina")
 
 (defn- js-string [s]
   (json/write-str (or s "")))
@@ -12,18 +12,53 @@
 (defn- current-url-js []
   "window.location.href")
 
+(def ^:private find-editor-js
+  ;; X dropped most data-testid attributes (seen 2026-12-25): the composer is now
+  ;; a plain <textarea aria-label="Post your reply">. Keep the old selector first.
+  (str
+   "const findEditor = () => {"
+   "  const vis = e => e && e.offsetParent !== null;"
+   "  const old = document.querySelector('[data-testid=\"tweetTextarea_0\"]');"
+   "  if (old) return old;"
+   "  const dlg = document.querySelector('[role=\"dialog\"]');"
+   "  const scope = dlg || document;"
+   "  const cands = Array.from(scope.querySelectorAll('textarea, [contenteditable=\"true\"][role=\"textbox\"]')).filter(vis);"
+   "  return cands.find(e => /post|reply|happening|responde|publica|pasando/i.test((e.getAttribute('aria-label')||'') + ' ' + (e.getAttribute('placeholder')||''))) || cands[0] || null;"
+   "};"
+   "const editorText = el => el ? (el.value !== undefined && el.tagName === 'TEXTAREA' ? el.value : el.innerText) : '';"
+   "const findPostButtons = () => {"
+   "  const editor = findEditor();"
+   "  const old = Array.from(document.querySelectorAll('[data-testid=\"tweetButton\"], [data-testid=\"tweetButtonInline\"]'));"
+   "  if (old.length) return old;"
+   "  let node = editor;"
+   "  const labels = /^(reply|post|responder|publicar|postear)$/i;"
+   "  while (node) {"
+   "    const bs = Array.from(node.querySelectorAll ? node.querySelectorAll('button') : []).filter(b => labels.test((b.innerText||'').trim()));"
+   "    if (bs.length) return bs;"
+   "    node = node.parentElement;"
+   "  }"
+   "  return [];"
+   "};"))
+
 (defn- login-state-js []
-  "Boolean(document.querySelector('[data-testid=\"SideNav_AccountSwitcher_Button\"]') || document.querySelector('[data-testid=\"AppTabBar_Profile_Link\"]'))")
+  (str
+   "(() => Boolean("
+   "document.querySelector('[data-testid=\"SideNav_AccountSwitcher_Button\"]')"
+   " || document.querySelector('[data-testid=\"AppTabBar_Profile_Link\"]')"
+   " || document.querySelector('nav a[aria-label=\"Profile\"], nav a[aria-label=\"Perfil\"]')"
+   " || document.querySelector('button[aria-label=\"Account menu\"], button[aria-label=\"Menú de la cuenta\"]')"
+   "))()"))
 
 (defn- composer-ready-js []
-  "Boolean(document.querySelector('[data-testid=\"tweetTextarea_0\"]'))")
+  (str "(() => {" find-editor-js "return Boolean(findEditor()); })()"))
 
 (defn- focus-composer-js []
   (str
-   "(() => {"
-   "const el = document.querySelector('[data-testid=\"tweetTextarea_0\"]');"
+   "(() => {" find-editor-js
+   "const el = findEditor();"
    "if (!el) return false;"
    "el.focus();"
+   "if (el.tagName === 'TEXTAREA') { el.select(); return true; }"
    "const selection = window.getSelection();"
    "const range = document.createRange();"
    "range.selectNodeContents(el);"
@@ -33,13 +68,13 @@
    "})()"))
 
 (defn- composer-text-js []
-  "(() => { const el = document.querySelector('[data-testid=\"tweetTextarea_0\"]'); return el ? el.innerText : ''; })()")
+  (str "(() => {" find-editor-js "return editorText(findEditor()); })()"))
 
 (defn- post-button-state-js []
   (str
-   "(() => Array.from(document.querySelectorAll('[data-testid=\"tweetButton\"], [data-testid=\"tweetButtonInline\"]'))"
-   ".map((b,i)=>({i, testid:b.getAttribute('data-testid'), text:b.innerText, disabled:!!b.disabled, aria:b.getAttribute('aria-disabled'), visible:b.offsetParent!==null}))"
-   ")()"))
+   "(() => {" find-editor-js
+   "return findPostButtons().map((b,i)=>({i, text:b.innerText, disabled:!!b.disabled, aria:b.getAttribute('aria-disabled'), visible:b.offsetParent!==null}));"
+   "})()"))
 
 (defn- set-composer-text! [conn text]
   (when-not (cdp/eval! conn (focus-composer-js))
@@ -55,11 +90,8 @@
 
 (defn- click-post-js []
   (str
-   "(() => {"
-   "const editor = document.querySelector('[data-testid=\"tweetTextarea_0\"]');"
-   "const dialog = editor && (editor.closest('[role=\"dialog\"]') || editor.closest('main') || document);"
-   "const buttons = Array.from((dialog || document).querySelectorAll('[data-testid=\"tweetButton\"], [data-testid=\"tweetButtonInline\"]'));"
-   "const btn = buttons.find(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true');"
+   "(() => {" find-editor-js
+   "const btn = findPostButtons().find(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true');"
    "if (!btn) return false;"
    "btn.click();"
    "return true;"
@@ -67,12 +99,10 @@
 
 (defn- post-button-center-js []
   (str
-   "(() => {"
-   "const editor = document.querySelector('[data-testid=\"tweetTextarea_0\"]');"
-   "const dialog = editor && (editor.closest('[role=\"dialog\"]') || editor.closest('main') || document);"
-   "const buttons = Array.from((dialog || document).querySelectorAll('[data-testid=\"tweetButton\"], [data-testid=\"tweetButtonInline\"]'));"
-   "const btn = buttons.find(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b.offsetParent !== null);"
+   "(() => {" find-editor-js
+   "const btn = findPostButtons().find(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true' && b.offsetParent !== null);"
    "if (!btn) return null;"
+   "btn.scrollIntoView({block: 'center'});"
    "const r = btn.getBoundingClientRect();"
    "return {x: r.x + r.width / 2, y: r.y + r.height / 2};"
    "})()"))
@@ -185,9 +215,8 @@
    "const articles = Array.from(document.querySelectorAll('article'));"
    "for (const article of articles) {"
    "  const tweetText = article.querySelector('[data-testid=\"tweetText\"]');"
-   "  if (!tweetText) continue;"
-   "  const text = norm(tweetText.innerText);"
-   "  if (text !== norm(wanted) && !text.endsWith(norm(wanted))) continue;"
+   "  const text = norm(tweetText ? tweetText.innerText : article.innerText);"
+   "  if (text !== norm(wanted) && !text.endsWith(norm(wanted)) && !text.includes(norm(wanted))) continue;"
    "  const link = Array.from(article.querySelectorAll('a[href*=\"/status/\"]')).find(a => /\\/status\\/\\d+/.test(a.getAttribute('href') || ''));"
    "  if (link) return new URL(link.getAttribute('href'), window.location.origin).href;"
    "}"
