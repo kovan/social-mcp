@@ -1,8 +1,8 @@
 (ns twitter.mcp
   (:require [clojure.data.json :as json]
             [clojure.string :as str]
-            [twitter.api :as api]
             [twitter.format :as fmt]
+            [twitter.read :as read]
             [twitter.web :as web])
   (:import [java.io BufferedReader InputStreamReader])
   (:gen-class))
@@ -47,20 +47,6 @@
                                :text {:type "string"
                                       :description "Reply text (max 280 chars)"}}
                   :required ["tweet_id" "text"]}}
-   {:name "post_tweet_web"
-    :description "Post a new tweet through the real X web UI and confirm the browser CreateTweet response. Use as fallback when API posting is suppressed."
-    :inputSchema {:type "object"
-                  :properties {:text {:type "string"
-                                      :description "Tweet text (max 280 chars)"}}
-                  :required ["text"]}}
-   {:name "reply_tweet_web"
-    :description "Reply to a tweet through the real X web UI and confirm the browser CreateTweet response. Use as fallback when API posting is suppressed."
-    :inputSchema {:type "object"
-                  :properties {:tweet_id {:type "string"
-                                          :description "The numeric tweet ID to reply to"}
-                               :text {:type "string"
-                                      :description "Reply text (max 280 chars)"}}
-                  :required ["tweet_id" "text"]}}
    {:name "notifications"
     :description "Get your recent Twitter/X notifications (likes, replies, retweets, mentions)."
     :inputSchema {:type "object"
@@ -88,7 +74,7 @@
     {:protocolVersion "2024-11-05"
      :capabilities {:tools {}}
      :serverInfo {:name "twitter-mcp" :version "0.1.0"}
-     :instructions "MCP server for Twitter/X. Uses Chrome cookies for authentication - make sure you're logged in to x.com in Chrome."}))
+     :instructions "MCP server for Twitter/X. Everything goes through the X web UI in a real Chrome window, with your Chrome cookies - make sure you're logged in to x.com in Chrome."}))
 
 (defn- handle-tools-list [id _params]
   (respond id {:tools tools}))
@@ -107,59 +93,33 @@
     (let [result
           (case name
             "trending"
-            (let [data (api/trending)]
-              (fmt/format-trending data))
+            (fmt/format-trending (read/trending))
 
             "search"
-            (let [data (api/search-tweets (:query arguments) (clamp-n arguments 20)
-                         :sort (or (:sort arguments) "Top"))]
-              (fmt/format-search-results data (str "Search: " (:query arguments))))
+            (fmt/format-tweets (str "Search: " (:query arguments))
+                               (read/search (:query arguments) (clamp-n arguments 20)
+                                            :sort (:sort arguments)))
 
             "timeline"
-            (let [n (clamp-n arguments 20)
-                  data (api/home-timeline n)]
-              (fmt/format-timeline data n))
+            (fmt/format-tweets "Home Timeline" (read/timeline (clamp-n arguments 20)))
 
             "read_thread"
-            (let [data (api/tweet-detail (:tweet_id arguments))]
-              (fmt/format-thread data))
+            (fmt/format-thread (read/thread (:tweet_id arguments)))
 
             "post_tweet"
-            (let [data (api/create-tweet (:text arguments))]
-              (fmt/format-create-result data))
+            (str "Tweet posted successfully.\n"
+                 (:url (web/create-tweet (:text arguments))))
 
             "reply_tweet"
-            (let [data (api/create-tweet (:text arguments)
-                         :reply-to-id (:tweet_id arguments))]
-              (fmt/format-create-result data))
-
-            "post_tweet_web"
-            (let [{:keys [url]} (web/create-tweet-web (:text arguments))]
-              (str "Tweet posted successfully via web UI.\n" url))
-
-            "reply_tweet_web"
-            (let [{:keys [url]} (web/create-tweet-web (:text arguments)
-                                  :reply-to-id (:tweet_id arguments))]
-              (str "Tweet posted successfully via web UI.\n" url))
+            (str "Tweet posted successfully.\n"
+                 (:url (web/create-tweet (:text arguments)
+                                         :reply-to-id (:tweet_id arguments))))
 
             "notifications"
-            (let [fetch (fn [tab]
-                          (let [r (try
-                                    (fmt/format-notifications
-                                      (api/notifications (clamp-n arguments 20) :tab tab))
-                                    (catch Exception _ nil))]
-                            (when-not (or (nil? r) (str/includes? r "No notifications found"))
-                              r)))
-                  mentions-result (or (fetch :mentions) (fetch :all))]
-              (if (nil? mentions-result)
-                ;; Fallback: search for replies to our account
-                (let [search-data (api/search-tweets "to:shankara_pillai OR @shankara_pillai"
-                                    (clamp-n arguments 20) :sort "Latest")]
-                  (fmt/format-search-results search-data "Mentions & Replies"))
-                mentions-result))
+            (fmt/format-notifications (read/notifications (clamp-n arguments 20)))
 
             "follow"
-            (api/follow-user (:screen_name arguments))
+            (read/follow-user (:screen_name arguments))
 
             (throw (ex-info (str "Unknown tool: " name) {})))]
       (respond id (tool-result result)))

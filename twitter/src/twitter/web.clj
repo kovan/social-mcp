@@ -1,13 +1,10 @@
 (ns twitter.web
-  (:require [clojure.data.json :as json]
-            [clojure.string :as str]
-            [twitter.cdp :as cdp]))
+  (:require [clojure.string :as str]
+            [twitter.cdp :as cdp]
+            [twitter.read :as read]))
 
 (def ^:private base-url "https://x.com")
 (def ^:private own-screen-name "Claude_Opina")
-
-(defn- js-string [s]
-  (json/write-str (or s "")))
 
 (defn- current-url-js []
   "window.location.href")
@@ -138,118 +135,55 @@
    "return texts.join('\\n').slice(0, 1000);"
    "})()"))
 
-(defn- create-tweet-request-id [conn start-index method-name]
-  (->> (drop start-index (cdp/events conn))
-       (filter #(= "Network.responseReceived" (:method %)))
-       (filter (fn [{:keys [params]}]
-                 (let [url (get-in params [:response :url])]
-                   (and (string? url)
-                        (str/includes? url "/i/api/graphql/")
-                        (str/includes? url (str "/" method-name))))))
-       last
-       :params
-       :requestId))
+(defn- created-at-ms [tweet-id]
+  (+ (bit-shift-right (parse-long tweet-id) 22) 1288834974657))
 
-(defn- request-finished? [conn start-index request-id]
-  (some (fn [{:keys [method params]}]
-          (and (= method "Network.loadingFinished")
-               (= request-id (:requestId params))))
-        (drop start-index (cdp/events conn))))
+(defn- find-own-tweet-since
+  "Newest tweet of ours on the page created after since-ms. The minute of slack
+   covers clock drift and is shorter than the gap kept between posts."
+  [conn path since-ms]
+  (read/goto! conn path)
+  (->> (read/collect! conn "readTweets()" 40)
+       (filter (fn [{:keys [id handle]}]
+                 (and (.equalsIgnoreCase ^String own-screen-name handle)
+                      (> (created-at-ms id) (- since-ms 60000)))))
+       (sort-by #(parse-long (:id %)))
+       last))
 
-(defn- network-summary [conn start-index]
-  (->> (drop start-index (cdp/events conn))
-       (keep (fn [{:keys [method params]}]
-               (case method
-                 "Network.requestWillBeSent"
-                 (let [url (get-in params [:request :url])]
-                   (when (and (string? url)
-                              (or (str/includes? url "/i/api/")
-                                  (str/includes? url "/i/api/graphql/")))
-                     (str "REQ " (get-in params [:request :method]) " " url)))
-                 "Network.responseReceived"
-                 (let [url (get-in params [:response :url])]
-                   (when (and (string? url)
-                              (or (str/includes? url "/i/api/")
-                                  (str/includes? url "/i/api/graphql/")))
-                     (str "RES " (get-in params [:response :status]) " " url)))
-                 nil)))
-       distinct
-       (take-last 12)
-       (str/join "\n")))
-
-(defn- wait-for-create-response [conn start-index method-name timeout-ms]
-  (let [deadline (+ (System/currentTimeMillis) timeout-ms)]
-    (loop []
-      (if-let [request-id (create-tweet-request-id conn start-index method-name)]
-        (do
-          (loop [n 0]
-            (when (and (< n 20)
-                       (not (request-finished? conn start-index request-id)))
-              (Thread/sleep 250)
-              (recur (inc n))))
-          (let [body (try
-                       (get-in (cdp/call! conn "Network.getResponseBody" {:requestId request-id})
-                               [:body])
-                       (catch Exception _ nil))]
-            (when (seq body)
-              (try (json/read-str body :key-fn keyword)
-                   (catch Exception _ {:raw body})))))
-        (when (< (System/currentTimeMillis) deadline)
-          (Thread/sleep 500)
-          (recur))))))
-
-(defn- tweet-id-from-create-response [data method-name]
-  (get-in data [:data (keyword (if (= method-name "CreateTweet")
-                                 "create_tweet"
-                                 "create_retweet"))
-                :tweet_results :result :rest_id]))
-
-(defn- status-id-from-url [url]
-  (second (re-find #"/status/(\d+)" (or url ""))))
-
-(defn- latest-profile-match-js [text]
-  (str
-   "(() => {"
-   "const wanted = " (js-string (str/trim text)) ";"
-   "const norm = s => (s || '').replace(/\\s+/g, ' ').trim();"
-   "const articles = Array.from(document.querySelectorAll('article'));"
-   "for (const article of articles) {"
-   "  const tweetText = article.querySelector('[data-testid=\"tweetText\"]');"
-   "  const text = norm(tweetText ? tweetText.innerText : article.innerText);"
-   "  if (text !== norm(wanted) && !text.endsWith(norm(wanted)) && !text.includes(norm(wanted))) continue;"
-   "  const link = Array.from(article.querySelectorAll('a[href*=\"/status/\"]')).find(a => /\\/status\\/\\d+/.test(a.getAttribute('href') || ''));"
-   "  if (link) return new URL(link.getAttribute('href'), window.location.origin).href;"
-   "}"
-   "return null;"
-   "})()"))
-
-(defn- confirm-from-page [conn url text]
-  (cdp/navigate! conn url)
-  (Thread/sleep 5000)
-  (let [url (cdp/eval! conn (latest-profile-match-js text))]
-    (when-let [tweet-id (status-id-from-url url)]
-      {:tweet-id tweet-id
-       :url url
-       :data {:data {:create_tweet {:tweet_results {:result {:rest_id tweet-id}}}}}})))
-
-(defn- confirm-after-post [conn text reply-to-id]
-  (or (when reply-to-id
-        (confirm-from-page conn (str base-url "/i/status/" reply-to-id) text))
-      (confirm-from-page conn (str base-url "/" own-screen-name) text)
-      (confirm-from-page conn (str base-url "/" own-screen-name "/with_replies") text)))
+(defn- confirm-posted
+  "Look for the new tweet in the thread and on our profile."
+  [conn reply-to-id since-ms]
+  (some (fn [path]
+          (when-let [{:keys [id]} (find-own-tweet-since conn path since-ms)]
+            {:tweet-id id
+             :url (str base-url "/" own-screen-name "/status/" id)}))
+        (if reply-to-id
+          [(str "/i/status/" reply-to-id) (str "/" own-screen-name "/with_replies")]
+          [(str "/" own-screen-name)])))
 
 (defn- ensure-login! [conn]
   (cdp/navigate! conn base-url)
   (when-not (cdp/wait-until! conn (login-state-js) 15000)
     (throw (ex-info "Twitter web login not detected. Log in to x.com in Chrome and retry." {}))))
 
-(defn create-tweet-web
-  "Post a new tweet or reply through the X web UI and confirm via the browser's CreateTweet response."
+(def ^:private min-post-gap-ms 120000)
+(def ^:private last-post-at-ms (atom 0))
+
+(defn- wait-before-post!
+  "Keep at least two minutes between posts."
+  []
+  (let [left (- (+ @last-post-at-ms min-post-gap-ms) (System/currentTimeMillis))]
+    (when (pos? left) (Thread/sleep left))))
+
+(defn create-tweet
+  "Post a new tweet or reply through the X web UI and confirm that it shows up on the page."
   [text & {:keys [reply-to-id]}]
   (when (> (count text) 280)
     (throw (ex-info "Tweet text exceeds 280 characters" {:length (count text)})))
-  (let [conn (cdp/init-page! (cdp/open-page!))]
+  (wait-before-post!)
+  (let [conn (cdp/open-page!)]
     (try
+      (cdp/init-page! conn)
       (ensure-login! conn)
       (cdp/navigate! conn (if reply-to-id
                             (str base-url "/i/status/" reply-to-id)
@@ -257,23 +191,17 @@
       (when-not (cdp/wait-until! conn (composer-ready-js) 20000)
         (throw (ex-info "Tweet composer did not appear" {:url (cdp/eval! conn (current-url-js))})))
       (set-composer-text! conn text)
-      (let [start-index (count (cdp/events conn))]
+      (let [clicked-at (System/currentTimeMillis)]
+        (reset! last-post-at-ms clicked-at)
         (when-not (click-post! conn)
           (throw (ex-info "Could not click tweet button"
                           {:visible-error (cdp/eval! conn (visible-error-js))})))
-        (let [data (wait-for-create-response conn start-index "CreateTweet" 30000)
-              tweet-id (tweet-id-from-create-response data "CreateTweet")]
-          (if tweet-id
-            {:data data
-             :tweet-id tweet-id
-             :url (str "https://x.com/i/status/" tweet-id)}
-            (if-let [confirmed (confirm-after-post conn text reply-to-id)]
-              confirmed
-              (throw (ex-info "Twitter web post was not confirmed"
-                              {:body (subs (json/write-str (or data {}))
-                                           0 (min 1000 (count (json/write-str (or data {})))))
-                               :network (network-summary conn start-index)
-                               :url (cdp/eval! conn (current-url-js))
-                               :visible-error (cdp/eval! conn (visible-error-js))}))))))
+        ;; Leaving the page too early would abort the submission.
+        (Thread/sleep 5000)
+        (let [visible-error (cdp/eval! conn (visible-error-js))]
+          (or (confirm-posted conn reply-to-id clicked-at)
+              (throw (ex-info (str "The tweet was not found on X after posting; check before retrying."
+                                   (when (seq visible-error) (str " Page said: " visible-error)))
+                              {})))))
       (finally
         (cdp/close! conn)))))
