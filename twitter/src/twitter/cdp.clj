@@ -1,5 +1,6 @@
 (ns twitter.cdp
   (:require [clojure.data.json :as json]
+            [clojure.string]
             [twitter.cookies :as cookies])
   (:import [java.net URI]
            [java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers
@@ -43,22 +44,74 @@
   (try (http-json (str "http://127.0.0.1:" port "/json/version")) true
        (catch Exception _ false)))
 
+(defonce ^:private xvfb-proc (atom nil))
+
+(defn- display-env
+  "Environment for Chrome to find a display. The MCP server is often started
+   without DISPLAY. Use the desktop session if one is running; otherwise
+   start Xvfb (a virtual X server) if it is installed."
+  []
+  (let [env (System/getenv)
+        uid (str (.getUid ^com.sun.security.auth.module.UnixSystem
+                          (com.sun.security.auth.module.UnixSystem.)))
+        wayland (first (sort (filter #(re-matches #"wayland-\d+" %)
+                                     (or (seq (.list (java.io.File. (str "/run/user/" uid)))) []))))
+        x11 (first (sort (filter #(re-matches #"X\d+" %)
+                                 (or (seq (.list (java.io.File. "/tmp/.X11-unix"))) []))))]
+    (cond
+      (or (get env "DISPLAY") (get env "WAYLAND_DISPLAY")) {}
+      wayland {"WAYLAND_DISPLAY" wayland "XDG_RUNTIME_DIR" (str "/run/user/" uid)
+               "OZONE_PLATFORM_HINT" "wayland"}
+      x11 {"DISPLAY" (str ":" (subs x11 1))}
+      ;; Headless Chrome is refused by x.com (HTTP 403), so it is not an
+      ;; option. A virtual X server runs the normal browser instead.
+      (.canExecute (java.io.File. "/usr/bin/Xvfb"))
+      (do (when-not (and @xvfb-proc (.isAlive ^Process @xvfb-proc))
+            (reset! xvfb-proc
+                    (.start (doto (ProcessBuilder. ["/usr/bin/Xvfb" ":99" "-screen" "0" "1280x900x24" "-nolisten" "tcp"])
+                              (.redirectErrorStream true)
+                              (.redirectOutput (java.io.File. "/dev/null")))))
+            (Thread/sleep 1000))
+          {"DISPLAY" ":99"})
+      :else
+      (throw (ex-info (str "No display for Chrome: no desktop session is running and Xvfb is not installed "
+                           "(headless Chrome gets HTTP 403 from x.com). Log in to the desktop, or run: sudo apt install xvfb")
+                      {})))))
+
 (defn ensure-chrome! []
   ;; Launching chrome again on a profile that is already running does not start
   ;; a new browser: it opens one more window in the existing one. Reuse it.
   (when-not (or (and @chrome-proc (.isAlive @chrome-proc))
                 (endpoint-up?))
     (let [dir (doto (java.io.File. "/home/k/.cache/social-mcp/twitter-chrome") .mkdirs)
-          proc (.start (ProcessBuilder.
-                        [chrome
-                         (str "--remote-debugging-port=" port)
-                         (str "--user-data-dir=" (.getAbsolutePath dir))
-                         "--no-first-run"
-                         "--no-default-browser-check"
-                         "--disable-setuid-sandbox"
-                         "--no-sandbox"]))]
+          log (java.io.File. dir "chrome-launch.log")
+          env (display-env)
+          pb (doto (ProcessBuilder.
+                    [chrome
+                     (str "--remote-debugging-port=" port)
+                     (str "--user-data-dir=" (.getAbsolutePath dir))
+                     "--no-first-run"
+                     "--no-default-browser-check"
+                     "--disable-setuid-sandbox"
+                     "--no-sandbox"])
+               (.redirectErrorStream true)
+               (.redirectOutput log))
+          _ (.putAll (.environment pb) env)
+          proc (.start pb)]
       (reset! chrome-proc proc)
-      (wait-for-chrome)))
+      (try
+        (wait-for-chrome)
+        (catch Exception e
+          (let [tail (try (->> (clojure.string/split-lines (slurp log))
+                               (filter #(re-find #"ERROR|FATAL" %))
+                               (take-last 3)
+                               (clojure.string/join "; "))
+                          (catch Exception _ ""))]
+            (when (.isAlive proc) (.destroy proc))
+            (reset! chrome-proc nil)
+            (throw (ex-info (str "Chrome DevTools endpoint did not start"
+                                 (when (seq tail) (str ": " tail)))
+                            {:port port})))))))
   true)
 
 (defrecord Listener [responses events buffer]
