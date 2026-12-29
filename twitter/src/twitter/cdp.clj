@@ -32,7 +32,9 @@
         (catch Exception _ false))
       true
 
-      (< n 50)
+      ;; Up to 30 s: on a low-memory machine that is swapping, Chrome can
+      ;; take well over 10 s to open its DevTools port.
+      (< n 150)
       (do
         (Thread/sleep 200)
         (recur (inc n)))
@@ -93,7 +95,32 @@
                      "--no-first-run"
                      "--no-default-browser-check"
                      "--disable-setuid-sandbox"
-                     "--no-sandbox"])
+                     "--no-sandbox"
+                     ;; This runs on a Raspberry Pi with under 1 GB of RAM:
+                     ;; keep Chrome to as few and as small processes as
+                     ;; possible. Images are not needed to read or post text.
+                     "--enable-low-end-device-mode"
+                     "--renderer-process-limit=1"
+                     "--disable-site-isolation-trials"
+                     "--disable-gpu"
+                     "--in-process-gpu"
+                     "--no-zygote"
+                     "--disable-extensions"
+                     "--disable-component-update"
+                     "--disable-background-networking"
+                     "--disable-sync"
+                     "--disable-default-apps"
+                     "--disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,OnDeviceHeadSuggest,site-per-process,SpareRendererForSitePerProcess,BackForwardCache,PaintHolding"
+                     "--blink-settings=imagesEnabled=false"
+                     "--js-flags=--lite-mode --max-old-space-size=256"
+                     "--autoplay-policy=user-gesture-required"
+                     "--disk-cache-size=33554432"
+                     "--window-size=1100,850"
+                     ;; Start on an empty data: page, not the New Tab page, which
+                     ;; costs a renderer process of its own. Not about:blank:
+                     ;; other-tabs? would take it for another MCP's tab and
+                     ;; never quit the browser.
+                     "data:,"])
                (.redirectErrorStream true)
                (.redirectOutput log))
           _ (.putAll (.environment pb) env)
