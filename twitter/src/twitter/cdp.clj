@@ -112,7 +112,6 @@
                      "--disable-default-apps"
                      "--disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,OnDeviceHeadSuggest,site-per-process,SpareRendererForSitePerProcess,BackForwardCache,PaintHolding"
                      "--blink-settings=imagesEnabled=false"
-                     "--js-flags=--lite-mode --max-old-space-size=256"
                      "--autoplay-policy=user-gesture-required"
                      "--disk-cache-size=33554432"
                      "--window-size=1100,850"

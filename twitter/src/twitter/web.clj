@@ -188,7 +188,7 @@
       (cdp/navigate! conn (if reply-to-id
                             (str base-url "/i/status/" reply-to-id)
                             (str base-url "/compose/post")))
-      (when-not (cdp/wait-until! conn (composer-ready-js) 20000)
+      (when-not (cdp/wait-until! conn (composer-ready-js) 40000)
         (throw (ex-info "Tweet composer did not appear" {:url (cdp/eval! conn (current-url-js))})))
       (set-composer-text! conn text)
       (let [clicked-at (System/currentTimeMillis)]
