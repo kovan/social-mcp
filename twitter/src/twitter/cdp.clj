@@ -245,6 +245,14 @@
 (defn init-page! [conn]
   (call! conn "Page.enable")
   (call! conn "Runtime.enable")
+  ;; Do not download photos, avatars, video posters or video streams: the MCP
+  ;; only reports their URLs (the src/poster attributes stay in the DOM).
+  ;; imagesEnabled=false already stops most images; this also covers CSS
+  ;; backgrounds and anything that slips through.
+  (call! conn "Network.enable")
+  (call! conn "Network.setBlockedURLs"
+         {:urls ["*://pbs.twimg.com/*" "*://video.twimg.com/*"
+                 "*.m3u8*" "*.mp4*" "*.m4s*"]})
   (when-not (logged-in-profile? conn)
     (let [cks (for [{:keys [name value host path]} (distinct (concat
                                                               (cookies/get-cookies ".x.com")

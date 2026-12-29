@@ -18,6 +18,25 @@ const showOriginals = () => {
   bs.forEach(b => b.click());
   return bs.length;
 };
+// Image and video addresses. Chrome runs with images off and video downloads
+// blocked, but the <img src> and <video poster> attributes are still in the DOM,
+// so the caller can fetch a file only when it wants to look at it.
+const mediaUrl = (src, size) => {
+  try {
+    const u = new URL(src, location.origin);
+    if (u.hostname !== 'pbs.twimg.com') return null;
+    if (u.pathname.startsWith('/media/')) u.searchParams.set('name', size);
+    return u.href;
+  } catch (e) { return null; }
+};
+const mediaOf = art => {
+  const photos = Array.from(art.querySelectorAll('a[href*="/photo/"] img, [data-testid="tweetPhoto"] img'))
+    .map(i => mediaUrl(i.getAttribute('src'), 'small')).filter(Boolean);
+  const videos = Array.from(art.querySelectorAll('video'))
+    .map(v => mediaUrl(v.getAttribute('poster'), 'small')).filter(Boolean);
+  const hasVideo = videos.length > 0 || !!art.querySelector('a[href*="/video/"], video');
+  return { photos: [...new Set(photos)], videos: [...new Set(videos)], hasVideo };
+};
 const bodyText = e => clean(e && e.innerText).replace(/\s*(show more|mostrar más)$/i, '…');
 const readTweet = art => {
   const link = Array.from(art.querySelectorAll('a[href*="/status/"]')).find(statusOf);
@@ -35,7 +54,7 @@ const readTweet = art => {
     text: bodyText(texts[0]),
     quoted: bodyText(texts[1]),
     card: clean(card && card.innerText),
-    media: Array.from(art.querySelectorAll('a[href*="/photo/"], a[href*="/video/"], video')).length,
+    media: mediaOf(art),
     replies: count(art, 'reply'), reposts: count(art, 'retweet'), likes: count(art, 'like')
   };
 };

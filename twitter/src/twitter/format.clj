@@ -15,11 +15,21 @@
 (defn- quote-lines [s]
   (str/join "\n" (map #(str "> " %) (str/split-lines s))))
 
+(defn- format-media
+  "Photo URLs can be downloaded and viewed; for a video, its poster frame and
+   the tweet URL (for yt-dlp) are given, since the stream itself is not loaded."
+  [{:keys [photos videos hasVideo]} id handle]
+  (let [lines (concat (map #(str "[image: " % "]") photos)
+                      (map #(str "[video poster: " % "]") videos)
+                      (when hasVideo
+                        [(str "[video: https://x.com/" handle "/status/" id "]")]))]
+    (when (seq lines) (str "\n" (str/join "\n" lines)))))
+
 (defn format-tweet [{:keys [id handle name text card quoted media replies reposts likes]}]
   (str "@" handle (when (seq name) (str " (" name ")"))
        (when-let [t (tweet-time id)] (str " | " t))
        "\n" text
-       (when (and media (pos? media)) (str (when (seq text) " ") "[media]"))
+       (format-media media id handle)
        (when (seq card) (str "\n[link: " card "]"))
        (when (seq quoted) (str "\n" (quote-lines quoted)))
        "\n" likes " likes | " reposts " RTs | " replies " replies"
