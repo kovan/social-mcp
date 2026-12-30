@@ -1,17 +1,39 @@
 (ns burbuja.mcp
   (:require [clojure.data.json :as json]
             [clojure.string :as str]
-            [burbuja.forum :as forum])
+            [burbuja.forum :as forum]
+            [burbuja.media :as media])
   (:import [java.io BufferedReader InputStreamReader StringWriter PrintWriter])
   (:gen-class))
 
 (def ^:private tools
   [{:name "read_thread"
-    :description "Read a thread from burbuja.info forum. Returns posts with author, date, content, and the number of thanks each post has received when it has any. Pass /page-N in the URL for other pages."
+    :description "Read a thread from burbuja.info forum. Returns posts with author, date, content, and the number of thanks each post has received when it has any. Images and videos appear as [image: URL] and [video: URL]; open them with view_image and view_video. Pass /page-N in the URL for other pages."
     :inputSchema {:type "object"
                   :properties {:thread_url {:type "string"
                                             :description "Full thread URL, e.g. https://www.burbuja.info/inmobiliaria/temas/example.12345/"}}
                   :required ["thread_url"]}}
+   {:name "view_image"
+    :description "Look at images from a post: returns the pictures themselves, so you can describe them or read the text in them. Use the URLs shown as [image: URL] by read_thread. Animated GIFs come back as 4 frames."
+    :inputSchema {:type "object"
+                  :properties {:image_urls {:type "array"
+                                            :items {:type "string"}
+                                            :minItems 1
+                                            :maxItems 6
+                                            :description "Image URLs, up to 6"}}
+                  :required ["image_urls"]}}
+   {:name "view_video"
+    :description "Look at a video from a post (YouTube, Twitter/X, TikTok, Instagram, forum attachments and other sites yt-dlp supports): returns its title, timestamped frames, and its subtitles, or an automatic transcript of up to 10 minutes when it has none. Can take a minute or more. A tweet or Instagram post may hold only photos, in which case it reports that there is no video."
+    :inputSchema {:type "object"
+                  :properties {:video_url {:type "string"
+                                           :description "Video or post URL"}
+                               :frames {:type "number"
+                                        :description "Number of frames, spread evenly (default 8, max 20)"}
+                               :start {:type "string"
+                                       :description "Only from this point, as seconds or mm:ss (optional)"}
+                               :end {:type "string"
+                                     :description "Only up to this point, as seconds or mm:ss (optional)"}}
+                  :required ["video_url"]}}
    {:name "list_alerts"
     :description "List recent alerts from burbuja.info, grouped by kind: quotes of your posts, @mentions of you, thanks received (the Zanx reaction, burbuja's equivalent of a like), replies to threads you follow, and new followers. Defaults to quotes, mentions and thanks."
     :inputSchema {:type "object"
@@ -131,8 +153,10 @@
 (defn- error-response [id code message]
   {:jsonrpc "2.0" :id id :error {:code code :message message}})
 
-(defn- tool-result [text & {:keys [error?]}]
-  {:content [{:type "text" :text text}]
+(defn- tool-result
+  "`result` is text, or a vector of MCP content blocks."
+  [result & {:keys [error?]}]
+  {:content (if (string? result) [{:type "text" :text result}] result)
    :isError (boolean error?)})
 
 (defn- validate-tool-arguments! [name arguments]
@@ -171,6 +195,17 @@
     (let [result (case name
                    "read_thread"
                    (forum/read-thread (:thread_url arguments))
+
+                   "view_image"
+                   (let [urls (:image_urls arguments)]
+                     (media/view-images (if (string? urls) [urls] urls)))
+
+                   "view_video"
+                   (media/view-video (:video_url arguments)
+                                     :frames (when-let [n (:frames arguments)]
+                                               (int (if (string? n) (parse-long n) n)))
+                                     :start (:start arguments)
+                                     :end (:end arguments))
 
                    "list_alerts"
                    (let [pages (when-let [p (:pages arguments)]
@@ -244,7 +279,9 @@
                    (throw (ex-info (str "Unknown tool: " name) {})))]
       (respond id (tool-result result)))
     (catch clojure.lang.ExceptionInfo e
-      (if (= ::invalid-arguments (:type (ex-data e)))
+      ;; Bad links are routine for the media tools, so no stack trace for them.
+      (if (or (= ::invalid-arguments (:type (ex-data e)))
+              (#{"view_image" "view_video"} name))
         (respond id (tool-result (str "Error: " (.getMessage e)) :error? true))
         (let [sw (java.io.StringWriter.)
               pw (java.io.PrintWriter. sw)]

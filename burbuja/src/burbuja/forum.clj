@@ -4,13 +4,13 @@
             [clojure.data.json :as json]
             [burbuja.cookies :as chrome])
   (:import [org.jsoup Jsoup]
-           [org.jsoup.nodes Element]
+           [org.jsoup.nodes Element TextNode]
            [java.net URLEncoder]))
 
 ;; Cloudflare's cf_clearance cookie only works with the User-Agent of the browser
 ;; that earned it. The cookies come from Epiphany (scripts/epiphany-cookies.sh),
 ;; so send its User-Agent; BURBUJA_USER_AGENT overrides it for another browser.
-(def ^:private ua
+(def ua
   (or (System/getenv "BURBUJA_USER_AGENT")
       "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15"))
 
@@ -39,6 +39,12 @@
     (reset! cookie-jar (.getAbsolutePath f))
     (binding [*out* *err*]
       (println (str "Loaded " (count cks) " cookies for burbuja.info")))))
+
+(defn cookie-jar-path
+  "Path of the Netscape cookie file for burbuja.info, creating it if needed."
+  []
+  (when (nil? @cookie-jar) (init-cookies!))
+  @cookie-jar)
 
 (defn- curl-request [url & {:keys [method params ajax?]}]
   (when-not (and (string? url) (not (str/blank? url)))
@@ -135,6 +141,69 @@
                      (str text " (" href ")")))))))
   root)
 
+;; --- Images and videos in posts ---
+;;
+;; Shown as "[image: URL]" and "[video: URL]", the same notation as the Twitter
+;; MCP, so that view_image and view_video can open them.
+
+(defn- image-url [^Element img]
+  ;; For images behind the forum's proxy, data-url has the original address.
+  (->> [(.attr img "data-url") (.attr img "data-src") (.attr img "src")]
+       (remove #(or (str/blank? %) (str/starts-with? % "data:")))
+       first
+       absolute-url))
+
+(defn- embed-label
+  "Text for a XenForo media embed. Embeds without a known public page fall back
+  to the address of their iframe or link."
+  [^Element embed]
+  (let [k (.attr embed "data-media-key")
+        src (or (some-> (.selectFirst embed "iframe[src]") (.attr "src"))
+                (some-> (.selectFirst embed "a[href]") (.attr "href")))]
+    (case (.attr embed "data-media-site-id")
+      "youtube" (str "[video: https://www.youtube.com/watch?v=" (first (str/split k #"[?&:]")) "]")
+      "twitter" (str "[tweet: https://twitter.com/x/status/" k "]")
+      "instagram" (str "[instagram: https://www.instagram.com/p/" k "/]")
+      "tiktok" (str "[video: https://www.tiktok.com/@x/video/" k "]")
+      "giphy" (str "[image: https://media.giphy.com/media/" k "/giphy.gif]")
+      (when-let [url (absolute-url src)] (str "[video: " url "]")))))
+
+(defn- video-element-url [^Element video]
+  (->> (cons (.attr video "src") (map #(.attr ^Element % "src") (.select video "source[src]")))
+       (remove str/blank?)
+       first
+       absolute-url))
+
+(defn- annotate-media! [^Element root]
+  (let [replace! (fn [^Element el text]
+                   (when text (.replaceWith el (TextNode. (str " " text " ")))))]
+    (doseq [^Element el (.select root "[data-media-site-id]")]
+      (replace! el (embed-label el)))
+    (doseq [^Element el (.select root "video")]
+      (replace! el (some->> (video-element-url el) (format "[video: %s]"))))
+    (doseq [^Element img (.select root "img.bbImage")]
+      ;; An attachment thumbnail links to the full-size image.
+      (let [link (first (filter #(.is ^Element % "a[href*=/attachments/]")
+                                (.parents img)))]
+        (replace! (or link img)
+                  (some->> (if link (absolute-url (.attr link "href")) (image-url img))
+                           (format "[image: %s]"))))))
+  root)
+
+(defn- attachment-lines
+  "Images and videos attached to a post but not inserted in its text."
+  [^Element article]
+  (->> (concat (map video-element-url (.select article ".message-attachments video"))
+               (map #(absolute-url (.attr ^Element % "href"))
+                    (.select article ".message-attachments a[href*=/attachments/]")))
+       (remove nil?)
+       distinct
+       (keep #(cond
+                (re-find #"(?i)[.-](?:mp4|webm|mov|m4v|ogv)(?:[./?]|$)" %) (str "[video: " % "]")
+                (re-find #"(?i)[.-](?:jpe?g|png|gif|webp|avif|bmp)(?:[./?]|$)" %) (str "[image: " % "]")
+                :else (str "[attachment: " % "]")))
+       vec))
+
 (defn- remove-noncontent-elements! [^Element root]
   ;; XenForo injects JSON phrase dictionaries inside post wrappers for image
   ;; lightboxes. Regex-based tag removal would keep the script body and expose
@@ -149,6 +218,7 @@
   (when wrapper
     (-> (doto (.clone wrapper)
           remove-noncontent-elements!
+          annotate-media!
           annotate-links!)
         (.html)
         (str/replace #"(?i)<br\s*/?>" "\n")
@@ -185,7 +255,8 @@
         date (or (some-> (.selectFirst article "time[datetime]") (.attr "datetime")) "")
         number (or (some-> (.selectFirst article ".message-attribution-opposite a:last-child") (.text)) "")
         wrapper (.selectFirst article ".bbWrapper")
-        content (extract-content wrapper)]
+        content (str/join "\n" (remove str/blank? (cons (extract-content wrapper)
+                                                        (attachment-lines article))))]
     {:author author
      :post-id post-id
      :date date
