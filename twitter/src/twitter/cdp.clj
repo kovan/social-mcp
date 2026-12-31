@@ -10,7 +10,16 @@
 (def ^:private chrome "/opt/google/chrome/chrome")
 (def ^:private port 9232)
 (def ^:private client (HttpClient/newHttpClient))
-(defonce ^:private chrome-proc (atom nil))
+(def ^:private profile-dir (java.io.File. "/home/k/.cache/social-mcp/twitter-chrome"))
+
+(defn- with-browser-lock
+  "Run f while holding a lock shared by every Twitter MCP process, so that two
+   of them never launch Chrome, or close its last tabs, at the same time."
+  [f]
+  (.mkdirs ^java.io.File profile-dir)
+  (with-open [file (java.io.RandomAccessFile. (java.io.File. ^java.io.File profile-dir "mcp.lock") "rw")
+              _lock (.lock (.getChannel file))]
+    (f)))
 
 (defn- http-json
   ([url] (http-json url :get))
@@ -70,7 +79,7 @@
       (.canExecute (java.io.File. "/usr/bin/Xvfb"))
       (do (when-not (and @xvfb-proc (.isAlive ^Process @xvfb-proc))
             (reset! xvfb-proc
-                    (.start (doto (ProcessBuilder. ["/usr/bin/Xvfb" ":99" "-screen" "0" "1280x900x24" "-nolisten" "tcp"])
+                    (.start (doto (ProcessBuilder. ["/usr/bin/setsid" "/usr/bin/Xvfb" ":99" "-screen" "0" "1280x900x24" "-nolisten" "tcp"])
                               (.redirectErrorStream true)
                               (.redirectOutput (java.io.File. "/dev/null")))))
             (Thread/sleep 1000))
@@ -80,64 +89,83 @@
                            "(headless Chrome gets HTTP 403 from x.com). Log in to the desktop, or run: sudo apt install xvfb")
                       {})))))
 
-(defn ensure-chrome! []
-  ;; Launching chrome again on a profile that is already running does not start
-  ;; a new browser: it opens one more window in the existing one. Reuse it.
-  (when-not (or (and @chrome-proc (.isAlive @chrome-proc))
-                (endpoint-up?))
-    (let [dir (doto (java.io.File. "/home/k/.cache/social-mcp/twitter-chrome") .mkdirs)
-          log (java.io.File. dir "chrome-launch.log")
-          env (display-env)
-          pb (doto (ProcessBuilder.
-                    [chrome
-                     (str "--remote-debugging-port=" port)
-                     (str "--user-data-dir=" (.getAbsolutePath dir))
-                     "--no-first-run"
-                     "--no-default-browser-check"
-                     "--disable-setuid-sandbox"
-                     "--no-sandbox"
-                     ;; This runs on a Raspberry Pi with under 1 GB of RAM:
-                     ;; keep Chrome to as few and as small processes as
-                     ;; possible. Images are not needed to read or post text.
-                     "--enable-low-end-device-mode"
-                     "--renderer-process-limit=1"
-                     "--disable-site-isolation-trials"
-                     "--disable-gpu"
-                     "--in-process-gpu"
-                     "--no-zygote"
-                     "--disable-extensions"
-                     "--disable-component-update"
-                     "--disable-background-networking"
-                     "--disable-sync"
-                     "--disable-default-apps"
-                     "--disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,OnDeviceHeadSuggest,site-per-process,SpareRendererForSitePerProcess,BackForwardCache,PaintHolding"
-                     "--blink-settings=imagesEnabled=false"
-                     "--autoplay-policy=user-gesture-required"
-                     "--disk-cache-size=33554432"
-                     "--window-size=1100,850"
-                     ;; Start on an empty data: page, not the New Tab page, which
-                     ;; costs a renderer process of its own. Not about:blank:
-                     ;; other-tabs? would take it for another MCP's tab and
-                     ;; never quit the browser.
-                     "data:,"])
-               (.redirectErrorStream true)
-               (.redirectOutput log))
-          _ (.putAll (.environment pb) env)
-          proc (.start pb)]
-      (reset! chrome-proc proc)
-      (try
-        (wait-for-chrome)
-        (catch Exception e
-          (let [tail (try (->> (clojure.string/split-lines (slurp log))
-                               (filter #(re-find #"ERROR|FATAL" %))
-                               (take-last 3)
-                               (clojure.string/join "; "))
-                          (catch Exception _ ""))]
-            (when (.isAlive proc) (.destroy proc))
-            (reset! chrome-proc nil)
-            (throw (ex-info (str "Chrome DevTools endpoint did not start"
-                                 (when (seq tail) (str ": " tail)))
-                            {:port port})))))))
+(defn- profile-in-use?
+  "True when a live Chrome owns our profile, even if its DevTools port does not
+   answer (yet). SingletonLock is a symlink to <hostname>-<pid>; it can be stale
+   after a crash, so check that the pid is really a Chrome on this profile."
+  []
+  (try
+    (let [target (str (java.nio.file.Files/readSymbolicLink
+                       (.toPath (java.io.File. ^java.io.File profile-dir "SingletonLock"))))
+          pid (re-find #"\d+$" target)]
+      (clojure.string/includes? (slurp (str "/proc/" pid "/cmdline"))
+                                (str "--user-data-dir=" profile-dir)))
+    (catch Exception _ false)))
+
+(defn- launch-chrome! []
+  (let [dir profile-dir
+        log (java.io.File. ^java.io.File dir "chrome-launch.log")
+        env (display-env)
+        pb (doto (ProcessBuilder.
+                  ;; setsid: Chrome must outlive this MCP process, because
+                  ;; other sessions share it.
+                  ["/usr/bin/setsid" chrome
+                   (str "--remote-debugging-port=" port)
+                   (str "--user-data-dir=" (.getAbsolutePath ^java.io.File dir))
+                   "--no-first-run"
+                   "--no-default-browser-check"
+                   "--disable-setuid-sandbox"
+                   "--no-sandbox"
+                   ;; This runs on a Raspberry Pi with under 1 GB of RAM:
+                   ;; keep Chrome to as few and as small processes as
+                   ;; possible. Images are not needed to read or post text.
+                   "--enable-low-end-device-mode"
+                   "--renderer-process-limit=1"
+                   "--disable-site-isolation-trials"
+                   "--disable-gpu"
+                   "--in-process-gpu"
+                   "--no-zygote"
+                   "--disable-extensions"
+                   "--disable-component-update"
+                   "--disable-background-networking"
+                   "--disable-sync"
+                   "--disable-default-apps"
+                   "--disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,OnDeviceHeadSuggest,site-per-process,SpareRendererForSitePerProcess,BackForwardCache,PaintHolding"
+                   "--blink-settings=imagesEnabled=false"
+                   "--autoplay-policy=user-gesture-required"
+                   "--disk-cache-size=33554432"
+                   "--window-size=1100,850"
+                   ;; Start on an empty data: page, not the New Tab page, which
+                   ;; costs a renderer process of its own.
+                   "data:,"])
+             (.redirectErrorStream true)
+             (.redirectOutput log))
+        _ (.putAll (.environment pb) env)
+        proc (.start pb)]
+    (try
+      (wait-for-chrome)
+      (catch Exception e
+        (let [tail (try (->> (clojure.string/split-lines (slurp log))
+                             (filter #(re-find #"ERROR|FATAL" %))
+                             (take-last 3)
+                             (clojure.string/join "; "))
+                        (catch Exception _ ""))]
+          (when (.isAlive proc) (.destroy proc))
+          (throw (ex-info (str "Chrome DevTools endpoint did not start"
+                               (when (seq tail) (str ": " tail)))
+                          {:port port})))))))
+
+(defn ensure-chrome!
+  "Make sure the one shared Chrome is running. It is launched only when no
+   Chrome owns the profile; otherwise the running one is reused."
+  []
+  (when-not (endpoint-up?)
+    (with-browser-lock
+      (fn []
+        (cond
+          (endpoint-up?) nil               ; another MCP process launched it
+          (profile-in-use?) (wait-for-chrome) ; running, but slow to answer
+          :else (launch-chrome!)))))
   true)
 
 (defrecord Listener [responses events buffer]
@@ -189,52 +217,40 @@
          (throw (ex-info (str "CDP error calling " method ": " (:message err)) err)))
        (:result resp)))))
 
-(defn quit-browser!
-  "Close the whole automation browser so no window is left behind. It is
-   relaunched on demand by ensure-chrome!."
-  []
-  (try
-    (let [{:keys [webSocketDebuggerUrl]} (http-json (str "http://127.0.0.1:" port "/json/version"))
-          ws (-> client (.newWebSocketBuilder)
-                 (.buildAsync (URI/create webSocketDebuggerUrl)
-                              (reify WebSocket$Listener))
-                 (.get 5 TimeUnit/SECONDS))]
-      (.get (.sendText ^WebSocket ws (json/write-str {:id 1 :method "Browser.close"}) true)
-            5 TimeUnit/SECONDS)
-      (Thread/sleep 500))
-    (catch Exception _))
-  (when-let [p @chrome-proc]
-    (.waitFor ^Process p 5 TimeUnit/SECONDS)
-    (when (.isAlive ^Process p) (.destroy ^Process p)))
-  (reset! chrome-proc nil))
-
-(defn- other-tabs?
-  "Another MCP process may be using the same browser."
-  [target-id]
-  (try
-    (some (fn [{:keys [id type url]}]
-            (and (= type "page") (not= id target-id)
-                 (re-find #"^(https?:|about:blank)" (or url ""))))
-          (http-json (str "http://127.0.0.1:" port "/json/list")))
-    (catch Exception _ false)))
+(defn- other-tabs? [target-id]
+  (some (fn [{:keys [id type]}]
+          (and (= type "page") (not= id target-id)))
+        (http-json (str "http://127.0.0.1:" port "/json/list"))))
 
 (defn close!
   "Close the DevTools socket and the tab itself. Closing only the socket
-   leaves the tab open in the browser window."
+   leaves the tab open in the browser window. The browser keeps running: every
+   operation uses the same instance. Chrome exits with its last tab, so leave
+   an empty one open."
   [{:keys [ws target-id]}]
   (try (.sendClose ^WebSocket ws WebSocket/NORMAL_CLOSURE "done")
        (catch Exception _))
   (when target-id
     (try
-      (.send client
-             (-> (HttpRequest/newBuilder
-                  (URI/create (str "http://127.0.0.1:" port "/json/close/" target-id)))
-                 (.timeout (java.time.Duration/ofSeconds 5))
-                 .GET .build)
-             (HttpResponse$BodyHandlers/ofString))
-      (catch Exception _)))
-  (when-not (other-tabs? target-id)
-    (quit-browser!)))
+      (with-browser-lock
+        (fn []
+          (when-not (other-tabs? target-id)
+            (http-json (str "http://127.0.0.1:" port "/json/new?data:,") :put))
+          (.send client
+                 (-> (HttpRequest/newBuilder
+                      (URI/create (str "http://127.0.0.1:" port "/json/close/" target-id)))
+                     (.timeout (java.time.Duration/ofSeconds 5))
+                     .GET .build)
+                 (HttpResponse$BodyHandlers/ofString))
+          ;; /json/close answers before the tab is gone; wait, so the next
+          ;; process to take the lock does not count it as open.
+          (loop [n 0]
+            (when (and (< n 25)
+                       (some #(= target-id (:id %))
+                             (http-json (str "http://127.0.0.1:" port "/json/list"))))
+              (Thread/sleep 200)
+              (recur (inc n))))))
+      (catch Exception _))))
 
 (defn- logged-in-profile?
   "True when the automation profile already holds its own X session."
