@@ -7,7 +7,14 @@
             HttpResponse HttpResponse$BodyHandlers WebSocket WebSocket$Listener]
            [java.util.concurrent CompletableFuture TimeUnit]))
 
-(def ^:private chrome "/opt/google/chrome/chrome")
+;; The Chromium binary itself, not the /usr/bin/chromium launcher script. That
+;; script sources /etc/chromium.d and prepends flags that undo the low-memory
+;; setup below (--force-renderer-accessibility, --enable-gpu-rasterization,
+;; --load-extension). /opt/google/chrome/chrome is only a symlink to it.
+(def ^:private chrome
+  (or (first (filter #(.canExecute (java.io.File. ^String %))
+                     ["/usr/lib/chromium/chromium" "/opt/google/chrome/chrome"]))
+      "/opt/google/chrome/chrome"))
 (def ^:private port 9232)
 (def ^:private client (HttpClient/newHttpClient))
 (def ^:private profile-dir (java.io.File. "/home/k/.cache/social-mcp/twitter-chrome"))
