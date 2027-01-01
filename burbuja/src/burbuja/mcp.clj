@@ -9,11 +9,22 @@
 ;; Listings are numbered items ("N. title" then indented lines, the first URL
 ;; being the thread's). Dropping already-handled threads saves re-reading
 ;; dozens of entries every loop round.
+(defn- expand-glob
+  "A path whose file name has * matches those files in its directory."
+  [^String path]
+  (let [f (java.io.File. path)]
+    (if-not (str/includes? (.getName f) "*")
+      [f]
+      (let [re (re-pattern (str/join ".*" (map #(java.util.regex.Pattern/quote %)
+                                               (str/split (.getName f) #"\*" -1))))]
+        (->> (.listFiles (or (.getParentFile f) (java.io.File. ".")))
+             (filter #(re-matches re (.getName ^java.io.File %))))))))
+
 (defn- excluded-ids [paths]
   (when-not (str/blank? paths)
     (into #{}
           (comp (map str/trim)
-                (map #(java.io.File. ^String %))
+                (mapcat expand-glob)
                 (filter #(.exists ^java.io.File %))
                 (mapcat #(str/split-lines (slurp %)))
                 (keep #(second (re-find #"^(\d+)\t" %))))
@@ -86,19 +97,19 @@
                                :new_threads_only {:type "boolean"
                                                   :description "With hours, keep only threads created within the window"}
                                :exclude_file {:type "string"
-                                              :description "Coverage file path(s), comma-separated, whose lines start with a thread ID (ID<TAB>...); those threads are left out of the listing. Missing files are ignored (optional)"}}}}
+                                              :description "Coverage file path(s), comma-separated, * allowed in the file name, whose lines start with a thread ID (ID<TAB>...); those threads are left out of the listing. Missing files are ignored (optional)"}}}}
    {:name "list_trending"
     :description "List today's trending threads on burbuja.info. Returns thread titles and URLs."
     :inputSchema {:type "object"
                   :properties {:exclude_file {:type "string"
-                                              :description "Coverage file path(s), comma-separated, whose lines start with a thread ID (ID<TAB>...); those threads are left out of the listing. Missing files are ignored (optional)"}}}}
+                                              :description "Coverage file path(s), comma-separated, * allowed in the file name, whose lines start with a thread ID (ID<TAB>...); those threads are left out of the listing. Missing files are ignored (optional)"}}}}
    {:name "list_hoy"
     :description "Read burbuja.info's daily digest (/hoy/, \"Los debates de hoy\"): threads grouped by section (searched today in Spain, opened today, still being discussed), each with an editorial headline, a one-paragraph summary of the conversation, subforum and reply count, and the Google trend it matches when any."
     :inputSchema {:type "object"
                   :properties {:date {:type "string"
                                       :description "Day to read as YYYY-MM-DD (optional, default today)"}
                                :exclude_file {:type "string"
-                                              :description "Coverage file path(s), comma-separated, whose lines start with a thread ID (ID<TAB>...); those threads are left out of the listing. Missing files are ignored (optional)"}}}}
+                                              :description "Coverage file path(s), comma-separated, * allowed in the file name, whose lines start with a thread ID (ID<TAB>...); those threads are left out of the listing. Missing files are ignored (optional)"}}}}
    {:name "list_forum_threads"
     :description "List threads from a specific burbuja.info forum/subforum, including author, replies, views, latest activity, and pagination."
     :inputSchema {:type "object"

@@ -52,3 +52,15 @@
     (testing "without a file the listing is returned as is"
       (is (= listing (#'burbuja.mcp/drop-excluded listing nil))))
     (.delete f)))
+
+(deftest drop-excluded-expands-globs
+  (let [dir (doto (java.io.File/createTempFile "cob" "") .delete .mkdir)
+        listing "1. Uno\n   https://www.burbuja.info/inmobiliaria/temas/uno.100/\n2. Dos\n   https://www.burbuja.info/inmobiliaria/temas/dos.200/\n"]
+    (spit (java.io.File. dir "cobertura-a.txt") "100\tx\t-\n")
+    (spit (java.io.File. dir "cobertura-b.txt") "200\tx\t-\n")
+    (spit (java.io.File. dir "otro.txt") "999\tx\t-\n")
+    (let [out (#'burbuja.mcp/drop-excluded listing (str (.getPath dir) "/cobertura-*.txt"))]
+      (is (not (re-find #"uno\.100|dos\.200" out)))
+      (is (re-find #"\(2 threads already listed" out)))
+    (doseq [f (.listFiles dir)] (.delete f))
+    (.delete dir)))
