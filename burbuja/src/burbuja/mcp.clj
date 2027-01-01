@@ -6,6 +6,39 @@
   (:import [java.io BufferedReader InputStreamReader StringWriter PrintWriter])
   (:gen-class))
 
+;; Listings are numbered items ("N. title" then indented lines, the first URL
+;; being the thread's). Dropping already-handled threads saves re-reading
+;; dozens of entries every loop round.
+(defn- excluded-ids [paths]
+  (when-not (str/blank? paths)
+    (into #{}
+          (comp (map str/trim)
+                (map #(java.io.File. ^String %))
+                (filter #(.exists ^java.io.File %))
+                (mapcat #(str/split-lines (slurp %)))
+                (keep #(second (re-find #"^(\d+)\t" %))))
+          (str/split paths #","))))
+
+(defn- drop-excluded [text path]
+  (let [ids (excluded-ids path)]
+    (if (or (empty? ids) (not (string? text)))
+      text
+      (let [item-start? #(re-find #"^\d+\. " %)
+            blocks (partition-by (let [n (atom 0)]
+                                   (fn [line]
+                                     (when (or (item-start? line) (re-find #"^(#|\S|$)" line))
+                                       (swap! n inc))
+                                     @n))
+                                 (str/split-lines text))
+            thread-id (fn [block]
+                        (some #(second (re-find #"/temas/[^\s]*\.(\d+)/" %)) block))
+            drop? (fn [block] (and (item-start? (first block))
+                                   (contains? ids (thread-id block))))
+            kept (remove drop? blocks)
+            hidden (- (count blocks) (count kept))]
+        (str (str/join "\n" (apply concat kept))
+             "\n\n(" hidden " threads already listed in " path " hidden; section counts are before filtering)")))))
+
 (def ^:private tools
   [{:name "read_thread"
     :description "Read a thread from burbuja.info forum. Returns posts with author, date, content, and the number of thanks each post has received when it has any. Images and videos appear as [image: URL] and [video: URL]; open them with view_image and view_video. Pass /page-N in the URL for other pages."
@@ -51,15 +84,21 @@
                                :max_pages {:type "number"
                                            :description "Safety cap on feed pages to fetch (default 1 without hours, 15 with hours; max 30)"}
                                :new_threads_only {:type "boolean"
-                                                  :description "With hours, keep only threads created within the window"}}}}
+                                                  :description "With hours, keep only threads created within the window"}
+                               :exclude_file {:type "string"
+                                              :description "Coverage file path(s), comma-separated, whose lines start with a thread ID (ID<TAB>...); those threads are left out of the listing. Missing files are ignored (optional)"}}}}
    {:name "list_trending"
     :description "List today's trending threads on burbuja.info. Returns thread titles and URLs."
-    :inputSchema {:type "object" :properties {}}}
+    :inputSchema {:type "object"
+                  :properties {:exclude_file {:type "string"
+                                              :description "Coverage file path(s), comma-separated, whose lines start with a thread ID (ID<TAB>...); those threads are left out of the listing. Missing files are ignored (optional)"}}}}
    {:name "list_hoy"
     :description "Read burbuja.info's daily digest (/hoy/, \"Los debates de hoy\"): threads grouped by section (searched today in Spain, opened today, still being discussed), each with an editorial headline, a one-paragraph summary of the conversation, subforum and reply count, and the Google trend it matches when any."
     :inputSchema {:type "object"
                   :properties {:date {:type "string"
-                                      :description "Day to read as YYYY-MM-DD (optional, default today)"}}}}
+                                      :description "Day to read as YYYY-MM-DD (optional, default today)"}
+                               :exclude_file {:type "string"
+                                              :description "Coverage file path(s), comma-separated, whose lines start with a thread ID (ID<TAB>...); those threads are left out of the listing. Missing files are ignored (optional)"}}}}
    {:name "list_forum_threads"
     :description "List threads from a specific burbuja.info forum/subforum, including author, replies, views, latest activity, and pagination."
     :inputSchema {:type "object"
@@ -221,13 +260,14 @@
                                  (min (max (int (if (string? p) (parse-long p) p)) 1) 30))
                          new-only (let [v (:new_threads_only arguments)]
                                     (or (true? v) (= "true" v)))]
-                     (forum/list-new-posts hours (or pages (if hours 15 1)) new-only))
+                     (drop-excluded (forum/list-new-posts hours (or pages (if hours 15 1)) new-only)
+                                    (:exclude_file arguments)))
 
                    "list_trending"
-                   (forum/list-trending)
+                   (drop-excluded (forum/list-trending) (:exclude_file arguments))
 
                    "list_hoy"
-                   (forum/list-hoy :date (:date arguments))
+                   (drop-excluded (forum/list-hoy :date (:date arguments)) (:exclude_file arguments))
 
                    "list_forum_threads"
                    (let [page (when-let [p (:page arguments)]

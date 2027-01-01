@@ -84,10 +84,10 @@
 (defn- alert-li [html]
   (.selectFirst (Jsoup/parseBodyFragment html) "li"))
 
-(deftest parse-alert-types-defaults-to-quotes-and-thanks
-  (testing "omitting the filter keeps the two kinds that need an answer"
-    (is (= #{:quote :reaction} (#'burbuja.forum/parse-alert-types nil)))
-    (is (= #{:quote :reaction} (#'burbuja.forum/parse-alert-types ""))))
+(deftest parse-alert-types-defaults-to-quotes-mentions-and-thanks
+  (testing "omitting the filter keeps the kinds that need an answer"
+    (is (= #{:quote :mention :reaction} (#'burbuja.forum/parse-alert-types nil)))
+    (is (= #{:quote :mention :reaction} (#'burbuja.forum/parse-alert-types ""))))
 
   (testing "accepts strings, keywords and collections, case and space insensitive"
     (is (= #{:reaction} (#'burbuja.forum/parse-alert-types "reaction")))
@@ -96,7 +96,7 @@
     (is (= #{:quote :reaction} (#'burbuja.forum/parse-alert-types " REACTION , quote "))))
 
   (testing "all expands to every known kind"
-    (is (= #{:quote :reaction :reply :follow :other}
+    (is (= #{:quote :mention :reaction :reply :follow :other}
            (#'burbuja.forum/parse-alert-types "all")))))
 
 (deftest alert-type-classifies-the-spanish-wording

@@ -31,3 +31,24 @@
                    :arguments {:post_url "https://www.burbuja.info/inmobiliaria/posts/1/"}})]
     (is (= "Error: Missing required argument for report_post: reason"
            (get-in response [:result :content 0 :text])))))
+
+(deftest drop-excluded-hides-listed-threads
+  (let [f (java.io.File/createTempFile "cobertura" ".txt")
+        listing (str "# Trending threads (3)\n\n"
+                     "1. Uno\n   https://www.burbuja.info/inmobiliaria/temas/uno.100/\n"
+                     "2. Dos\n   https://www.burbuja.info/inmobiliaria/temas/dos.200/\n   resumen\n\n"
+                     "## Otra seccion (1)\n\n"
+                     "3. Tres\n   https://www.burbuja.info/inmobiliaria/temas/tres.300/\n")]
+    (spit f "200\tsaltado:x\t-\nalerta-300\tcomentado\t-\n")
+    (let [out (#'burbuja.mcp/drop-excluded listing (str (.getPath f) ",/no/such/file"))]
+      (testing "threads whose ID starts a line of the file are dropped with their lines"
+        (is (not (re-find #"Dos|resumen|dos\.200" out))))
+      (testing "other items, headers and alert lines keyed by post ID are untouched"
+        (is (re-find #"uno\.100" out))
+        (is (re-find #"tres\.300" out))
+        (is (re-find #"## Otra seccion" out)))
+      (testing "the footer says how many were hidden"
+        (is (re-find #"\(1 threads already listed" out))))
+    (testing "without a file the listing is returned as is"
+      (is (= listing (#'burbuja.mcp/drop-excluded listing nil))))
+    (.delete f)))
