@@ -82,16 +82,21 @@
   (read-page "/explore/tabs/trending" "readTrends()" 30))
 
 (defn notifications
-  "Mentions tab first; the general tab if there are no mentions."
+  "Replies and mentions addressed to the logged-in account, newest first.
+   X's notifications page kept serving a stale list, so this searches
+   `(to:me OR @me) -from:me` in Latest instead; likes and follows are not
+   included."
   [n]
   (with-page
     (fn [conn]
-      (goto! conn "/notifications/mentions")
+      (goto! conn "/home")
       (require-session! conn)
-      (or (not-empty (collect! conn "readNotifications()" n))
-          (do (goto! conn "/notifications")
-              (require-session! conn)
-              (collect! conn "readNotifications()" n))))))
+      (let [me (or (wait-js conn "myHandle()" 15000)
+                   (throw (ex-info "Could not find the logged-in account's handle" {})))
+            q (str "(to:" me " OR @" me ") -from:" me)]
+        (goto! conn (str "/search?q=" (encode q) "&src=typed_query&f=live"))
+        (require-session! conn)
+        (collect! conn "readTweets()" n)))))
 
 (defn thread
   "Works without a session too, but X then shows only a few replies."

@@ -48,10 +48,10 @@
                                       :description "Reply text (max 280 chars)"}}
                   :required ["tweet_id" "text"]}}
    {:name "notifications"
-    :description "Get your recent Twitter/X notifications (likes, replies, retweets, mentions)."
+    :description "Recent replies and mentions addressed to your account, newest first (via a Latest search; likes and follows are not included)."
     :inputSchema {:type "object"
                   :properties {:n {:type "number"
-                                   :description "Number of notifications (default 20)"}}}}
+                                   :description "Number of tweets (default 20)"}}}}
    {:name "follow"
     :description "Follow a Twitter/X user by their screen name."
     :inputSchema {:type "object"

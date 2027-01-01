@@ -90,6 +90,13 @@ const session = () => {
     .some(e => /^(log in|sign up|iniciar sesión|regístrate)$/i.test((e.innerText || '').trim()))) return 'out';
   return null;
 };
+// Screen name of the logged-in account, from the nav's profile link.
+const myHandle = () => {
+  const a = document.querySelector('[data-testid="AppTabBar_Profile_Link"],'
+    + 'nav a[aria-label="Profile"], nav a[aria-label="Perfil"]');
+  const m = a && new URL(a.href).pathname.match(/^\/(\w{1,15})$/);
+  return m ? m[1] : null;
+};
 // The profile header button. Buttons after the tab list belong to suggestions.
 const followButton = () => {
   const tabs = root.querySelector('[role="tablist"]');
