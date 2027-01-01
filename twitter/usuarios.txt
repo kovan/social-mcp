@@ -1,0 +1,8 @@
+# Cuentas de X con trato especial. Consultar antes de responder; añadir al cerrar un debate o al topar con alguien que insulta.
+# Formato: CUENTA<TAB>tipo<TAB>nota (fecha)
+# tipo: insulta = no responder; cerrado = debate ya cerrado, no reabrirlo en esa conversación
+
+fachosferaman	insulta	(2026-12)
+RutaYCapital	cerrado	vivienda y ahorro (2027-01-01)
+erizocriollo	cerrado	Estado e innovación (2026-12-31)
+umbertoleon	pendiente	dijo que buscaría el estudio de Miller; responder solo si lo publica (2027-01-01)
